@@ -6,12 +6,19 @@
   <title>Writing Assignment Calendar</title>
   <link href="https://fonts.googleapis.com/css?family=Lato:400,700,300" rel="stylesheet">
   <link rel="stylesheet" href="law-firm-calendar.css">
+  <!-- Firebase Realtime Database (compat SDK) -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
 </head>
 <body>
 
 <header>
   <div class="header-inner">
     <div class="firm-name">Writing <strong>Assignment</strong> Calendar</div>
+    <div id="sync-status" class="sync-status sync-local">
+      <span class="sync-dot"></span>
+      <span class="sync-label">Local</span>
+    </div>
   </div>
 </header>
 
@@ -45,7 +52,7 @@
       <div class="panel">
         <h2>Share &amp; Sync</h2>
         <p style="font-size:.78rem;color:#888;margin:0 0 10px;line-height:1.5">
-          Export the calendar to a file, share it, and others can import it to stay in sync.
+          When Firebase is active, all changes sync automatically. Use Export/Import as a backup or to migrate data.
         </p>
         <div class="add-form vertical">
           <button class="btn-primary" onclick="exportData()">&#8595; Export JSON</button>
@@ -84,10 +91,40 @@
 </main>
 
 <footer>
-  <p>Law Firm Writing Assignment Tracker &mdash; Use Export / Import to share data between colleagues</p>
+  <p>Law Firm Writing Assignment Tracker &mdash; Real-time sync powered by Firebase</p>
 </footer>
 
 <script>
+/* ─────────────────────────────────────────────────────────────────────────────
+   FIREBASE SETUP — real-time sync for all colleagues
+   ─────────────────────────────────────────────────────────────────────────────
+   To enable live collaboration:
+
+   1. Go to https://console.firebase.google.com
+   2. Click "Add project", give it a name (e.g. "firm-writing-calendar")
+   3. Disable Google Analytics if you don't need it → Create project
+   4. In the left sidebar: Build → Realtime Database → Create database
+      • Choose your nearest region
+      • Start in "test mode" (open read/write for 30 days; tighten later)
+   5. Back on the project overview, click "</>" (Web) to register a web app
+      • Give it a nickname → Register app
+      • Copy the firebaseConfig values shown and paste them below
+   6. Replace every "REPLACE_WITH_…" value below with your real values
+   7. Commit and push — all colleagues who open the page will share live data
+
+   Security note: after testing, go to Realtime Database → Rules and restrict
+   access (e.g. require Firebase Authentication) for a production deployment.
+───────────────────────────────────────────────────────────────────────────── */
+const FIREBASE_CONFIG = {
+  apiKey:            'REPLACE_WITH_YOUR_API_KEY',
+  authDomain:        'REPLACE_WITH_YOUR_PROJECT_ID.firebaseapp.com',
+  databaseURL:       'https://REPLACE_WITH_YOUR_PROJECT_ID-default-rtdb.firebaseio.com',
+  projectId:         'REPLACE_WITH_YOUR_PROJECT_ID',
+  storageBucket:     'REPLACE_WITH_YOUR_PROJECT_ID.appspot.com',
+  messagingSenderId: 'REPLACE_WITH_YOUR_SENDER_ID',
+  appId:             'REPLACE_WITH_YOUR_APP_ID'
+};
+
 /* ─────────────────────────────────────────────────────────────────────────────
    Constants
 ───────────────────────────────────────────────────────────────────────────── */
@@ -150,6 +187,86 @@ function formatDateShort(s) {
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
+   Firebase helpers
+───────────────────────────────────────────────────────────────────────────── */
+
+let dbRef = null; // Firebase DatabaseReference once connected
+
+function isFirebaseConfigured() {
+  return (
+    FIREBASE_CONFIG.databaseURL &&
+    !FIREBASE_CONFIG.databaseURL.includes('REPLACE_WITH')
+  );
+}
+
+// Firebase stores JS arrays as objects with numeric string keys.
+// This helper converts them back to real arrays when reading from Firebase.
+function toArray(v) {
+  if (!v) return [];
+  if (Array.isArray(v)) return v;
+  return Object.values(v);
+}
+
+function normalizeState(data) {
+  return {
+    associates:    toArray(data.associates),
+    assignments:   toArray(data.assignments),
+    rotationIndex: data.rotationIndex || 0
+  };
+}
+
+function setSyncStatus(status) {
+  const el = document.getElementById('sync-status');
+  if (!el) return;
+  const labels = {
+    local:   'Local only',
+    live:    'Live',
+    offline: 'Reconnecting\u2026',
+    error:   'Sync error'
+  };
+  el.className = 'sync-status sync-' + status;
+  el.innerHTML =
+    '<span class="sync-dot"></span>' +
+    '<span class="sync-label">' + (labels[status] || status) + '</span>';
+}
+
+function initFirebase() {
+  if (!isFirebaseConfigured()) {
+    setSyncStatus('local');
+    return;
+  }
+  try {
+    firebase.initializeApp(FIREBASE_CONFIG);
+    const db = firebase.database();
+    dbRef = db.ref('writing-calendar');
+
+    // Track connection state
+    db.ref('.info/connected').on('value', snap => {
+      setSyncStatus(snap.val() ? 'live' : 'offline');
+    });
+
+    // Real-time listener — fires on both local writes and remote changes
+    dbRef.on('value', snap => {
+      const data = snap.val();
+      if (data) {
+        state = normalizeState(data);
+        // Mirror into localStorage so the UI loads instantly on next visit
+        try { localStorage.setItem('lfwc_v1', JSON.stringify(state)); } catch (_) {}
+      }
+      render();
+    }, err => {
+      console.error('[Calendar] Firebase read error:', err);
+      setSyncStatus('error');
+    });
+
+  } catch (err) {
+    console.error('[Calendar] Firebase init failed:', err);
+    dbRef = null;
+    setSyncStatus('error');
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
    State
 ───────────────────────────────────────────────────────────────────────────── */
 
@@ -172,9 +289,15 @@ function loadState() {
 }
 
 function save() {
-  try {
-    localStorage.setItem('lfwc_v1', JSON.stringify(state));
-  } catch (_) {}
+  // Always mirror to localStorage (instant load on next visit; offline backup)
+  try { localStorage.setItem('lfwc_v1', JSON.stringify(state)); } catch (_) {}
+  // Push to Firebase when configured — all open browsers update in real time
+  if (dbRef) {
+    dbRef.set(state).catch(err => {
+      console.error('[Calendar] Firebase write failed:', err);
+      setSyncStatus('error');
+    });
+  }
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -513,16 +636,17 @@ function nextMonth() {
 ───────────────────────────────────────────────────────────────────────────── */
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Load localStorage first so the UI renders instantly before Firebase responds
   loadState();
 
   const now  = new Date();
   viewYear   = now.getFullYear();
   viewMonth  = now.getMonth();
-
-  // Default new-assignment date to today
   document.getElementById('new-date').value = todayStr();
-
   render();
+
+  // Connect Firebase — overwrites state with cloud data and keeps it live
+  initFirebase();
 
   // Enter-key shortcuts
   document.getElementById('new-associate').addEventListener('keydown', e => {

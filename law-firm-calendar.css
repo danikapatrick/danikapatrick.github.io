@@ -33,7 +33,34 @@ header {
   height: 60px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
 }
+
+/* ── Sync status indicator ── */
+.sync-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: rgba(255,255,255,.4);
+  user-select: none;
+}
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255,255,255,.25);
+  flex-shrink: 0;
+}
+.sync-live   .sync-dot { background: #4caf50; box-shadow: 0 0 4px #4caf50; }
+.sync-live   { color: rgba(255,255,255,.65); }
+.sync-offline .sync-dot { background: #ff9800; }
+.sync-offline { color: rgba(255,255,255,.55); }
+.sync-error  .sync-dot { background: #f44336; }
+.sync-error  { color: rgba(255,255,255,.55); }
 .firm-name {
   font-size: 1.15rem;
   font-weight: 300;

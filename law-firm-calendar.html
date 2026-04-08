@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Writing Assignment Calendar</title>
+  <link href="https://fonts.googleapis.com/css?family=Lato:400,700,300" rel="stylesheet">
+  <link rel="stylesheet" href="law-firm-calendar.css">
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="firm-name">Writing <strong>Assignment</strong> Calendar</div>
+  </div>
+</header>
+
+<main class="wrapper">
+  <div class="app-layout">
+
+    <!-- ── Sidebar ── -->
+    <aside class="sidebar">
+
+      <div class="panel">
+        <h2>Associates</h2>
+        <ul id="associates-list" class="associates-list"></ul>
+        <div class="add-form">
+          <input type="text" id="new-associate" placeholder="Associate name…" maxlength="60" autocomplete="off" />
+          <button class="btn-primary" onclick="addAssociate()">Add</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>New Assignment</h2>
+        <div class="add-form vertical">
+          <label for="new-date">Due Date</label>
+          <input type="date" id="new-date" />
+          <label for="new-topic">Topic</label>
+          <input type="text" id="new-topic" placeholder="e.g. IP Law Update" maxlength="120" autocomplete="off" />
+          <button class="btn-primary" onclick="addAssignment()">Schedule →</button>
+        </div>
+      </div>
+
+      <!-- Data sharing: export / import -->
+      <div class="panel">
+        <h2>Share &amp; Sync</h2>
+        <p style="font-size:.78rem;color:#888;margin:0 0 10px;line-height:1.5">
+          Export the calendar to a file, share it, and others can import it to stay in sync.
+        </p>
+        <div class="add-form vertical">
+          <button class="btn-primary" onclick="exportData()">&#8595; Export JSON</button>
+          <label for="import-file" class="btn-secondary"
+            style="text-align:center;cursor:pointer;padding:7px 14px;border-radius:3px;border:1px solid #e2e0d8;font-size:.78rem;font-weight:700;letter-spacing:.5px">
+            &#8593; Import JSON
+          </label>
+          <input type="file" id="import-file" accept=".json" style="display:none" onchange="importData(event)" />
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- ── Main area ── -->
+    <section class="main-section">
+
+      <div id="next-up-banner" class="next-up-banner"></div>
+
+      <div class="calendar-container">
+        <div class="cal-header">
+          <button class="btn-nav" onclick="prevMonth()">&#8249;</button>
+          <span id="month-label" class="month-label"></span>
+          <button class="btn-nav" onclick="nextMonth()">&#8250;</button>
+        </div>
+        <div id="calendar-grid" class="calendar-grid"></div>
+      </div>
+
+      <div class="schedule-panel">
+        <div class="schedule-panel-header">All Assignments</div>
+        <div id="schedule-items"></div>
+      </div>
+
+    </section>
+
+  </div>
+</main>
+
+<footer>
+  <p>Law Firm Writing Assignment Tracker &mdash; Use Export / Import to share data between colleagues</p>
+</footer>
+
+<script>
+/* ─────────────────────────────────────────────────────────────────────────────
+   Constants
+───────────────────────────────────────────────────────────────────────────── */
+
+const COLORS = [
+  '#1a2744', '#2e6da4', '#2d6a4f', '#7b2d8b',
+  '#b5451b', '#1a7a6a', '#7a4f1a', '#3d1a7a',
+  '#0d6e8a', '#6b4226'
+];
+
+const MONTHS = [
+  'January','February','March','April','May','June',
+  'July','August','September','October','November','December'
+];
+
+const MONTHS_SHORT = [
+  'Jan','Feb','Mar','Apr','May','Jun',
+  'Jul','Aug','Sep','Oct','Nov','Dec'
+];
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Helpers
+───────────────────────────────────────────────────────────────────────────── */
+
+function colorFor(idx) {
+  return COLORS[((idx % COLORS.length) + COLORS.length) % COLORS.length];
+}
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+// Safe HTML escape – used whenever user content goes into innerHTML
+function esc(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function todayStr() {
+  const d = new Date();
+  return (
+    d.getFullYear() + '-' +
+    String(d.getMonth() + 1).padStart(2, '0') + '-' +
+    String(d.getDate()).padStart(2, '0')
+  );
+}
+
+function formatDate(s) {
+  const [y, m, d] = s.split('-').map(Number);
+  return MONTHS[m - 1] + ' ' + d + ', ' + y;
+}
+
+function formatDateShort(s) {
+  const [, m, d] = s.split('-').map(Number);
+  return MONTHS_SHORT[m - 1] + ' ' + String(d).padStart(2, '0');
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   State
+───────────────────────────────────────────────────────────────────────────── */
+
+let state = {
+  associates: [],    // string[]
+  assignments: [],   // Assignment[]
+  rotationIndex: 0   // whose turn is next (index into associates[])
+};
+
+let viewYear, viewMonth;
+
+function loadState() {
+  try {
+    const s = localStorage.getItem('lfwc_v1');
+    if (s) {
+      const parsed = JSON.parse(s);
+      state = Object.assign({ associates: [], assignments: [], rotationIndex: 0 }, parsed);
+    }
+  } catch (_) {}
+}
+
+function save() {
+  try {
+    localStorage.setItem('lfwc_v1', JSON.stringify(state));
+  } catch (_) {}
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Associates
+───────────────────────────────────────────────────────────────────────────── */
+
+function addAssociate() {
+  const el = document.getElementById('new-associate');
+  const name = el.value.trim();
+  if (!name) { el.focus(); return; }
+  if (state.associates.includes(name)) {
+    alert(name + ' is already in the list.');
+    return;
+  }
+  state.associates.push(name);
+  el.value = '';
+  save();
+  render();
+  el.focus();
+}
+
+function removeAssociate(i) {
+  state.associates.splice(i, 1);
+  if (state.associates.length > 0) {
+    state.rotationIndex = state.rotationIndex % state.associates.length;
+  } else {
+    state.rotationIndex = 0;
+  }
+  save();
+  render();
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Assignments
+───────────────────────────────────────────────────────────────────────────── */
+
+function addAssignment() {
+  const dateEl  = document.getElementById('new-date');
+  const topicEl = document.getElementById('new-topic');
+  const date    = dateEl.value;
+  const topic   = topicEl.value.trim();
+
+  if (!date)  { alert('Please choose a due date.'); dateEl.focus(); return; }
+  if (!topic) { alert('Please enter a topic.');     topicEl.focus(); return; }
+  if (state.associates.length === 0) {
+    alert('Add at least one associate before scheduling an assignment.');
+    return;
+  }
+
+  const idx  = state.rotationIndex % state.associates.length;
+  const name = state.associates[idx];
+  state.rotationIndex = (idx + 1) % state.associates.length;
+
+  state.assignments.push({
+    id:        uid(),
+    date:      date,
+    topic:     topic,
+    associate: name,
+    color:     colorFor(idx),
+    completed: false
+  });
+
+  // Keep sorted by date
+  state.assignments.sort((a, b) => a.date.localeCompare(b.date));
+
+  topicEl.value = '';
+  save();
+  render();
+  topicEl.focus();
+}
+
+function toggleDone(id) {
+  const a = state.assignments.find(x => x.id === id);
+  if (a) { a.completed = !a.completed; save(); render(); }
+}
+
+function deleteAssign(id) {
+  if (!confirm('Delete this assignment?')) return;
+  state.assignments = state.assignments.filter(x => x.id !== id);
+  save();
+  render();
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Export / Import
+───────────────────────────────────────────────────────────────────────────── */
+
+function exportData() {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href     = url;
+  a.download = 'writing-calendar.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function importData(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = function (e) {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      if (!Array.isArray(parsed.associates) || !Array.isArray(parsed.assignments)) {
+        alert('Invalid file — does not look like a writing calendar export.');
+        return;
+      }
+      if (!confirm('This will replace the current calendar data. Continue?')) return;
+      state = Object.assign({ rotationIndex: 0 }, parsed);
+      save();
+      render();
+    } catch (_) {
+      alert('Could not read the file. Make sure it is a valid JSON export.');
+    }
+  };
+  reader.readAsText(file);
+  // Reset input so the same file can be re-imported if needed
+  event.target.value = '';
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Rendering
+───────────────────────────────────────────────────────────────────────────── */
+
+function renderAssociates() {
+  const ul = document.getElementById('associates-list');
+  if (state.associates.length === 0) {
+    ul.innerHTML = '<li class="empty-hint">No associates yet — add one below.</li>';
+    return;
+  }
+  const nextIdx = state.rotationIndex % state.associates.length;
+  ul.innerHTML = state.associates.map((name, i) => {
+    const isNext = i === nextIdx;
+    return `<li class="assoc-item${isNext ? ' assoc-next' : ''}">
+      <span class="assoc-dot" style="background:${colorFor(i)}"></span>
+      <span class="assoc-name">${esc(name)}</span>
+      ${isNext ? '<span class="badge-next">NEXT</span>' : ''}
+      <button class="btn-x" onclick="removeAssociate(${i})" title="Remove">&times;</button>
+    </li>`;
+  }).join('');
+}
+
+function renderBanner() {
+  const banner = document.getElementById('next-up-banner');
+  const today  = todayStr();
+
+  // Prefer the soonest upcoming uncompleted assignment; fall back to any uncompleted
+  const next =
+    state.assignments.find(a => !a.completed && a.date >= today) ||
+    state.assignments.find(a => !a.completed);
+
+  if (!next) {
+    banner.innerHTML = `
+      <div class="banner-label">NEXT UP</div>
+      <div class="banner-empty">No pending assignments — schedule one using the form.</div>`;
+    return;
+  }
+
+  const overdue = next.date < today;
+  banner.innerHTML = `
+    <div class="banner-label">NEXT UP</div>
+    <div class="banner-body">
+      <div class="banner-name" style="border-left:3px solid ${next.color}">${esc(next.associate)}</div>
+      <div class="banner-sub">
+        ${esc(next.topic)} &mdash; Due ${formatDate(next.date)}
+        ${overdue ? ' <em class="overdue-tag">OVERDUE</em>' : ''}
+      </div>
+    </div>`;
+}
+
+function renderCalendar() {
+  const grid  = document.getElementById('calendar-grid');
+  const label = document.getElementById('month-label');
+  label.textContent = MONTHS[viewMonth] + ' ' + viewYear;
+
+  const today    = todayStr();
+  const first    = new Date(viewYear, viewMonth, 1);
+  const last     = new Date(viewYear, viewMonth + 1, 0);
+  const startDow = first.getDay(); // 0 = Sunday
+
+  // Build date → assignments map
+  const map = {};
+  state.assignments.forEach(a => {
+    (map[a.date] = map[a.date] || []).push(a);
+  });
+
+  // Day-of-week headers
+  let html = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+    .map(d => `<div class="ch">${d}</div>`).join('');
+
+  // Leading blank cells
+  for (let i = 0; i < startDow; i++) html += '<div class="cd cd-other"></div>';
+
+  // Day cells
+  for (let d = 1; d <= last.getDate(); d++) {
+    const ds = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const isToday = ds === today;
+    const chips = (map[ds] || []).map(a => {
+      const overdue = !a.completed && ds < today;
+      const cls   = a.completed ? 'chip chip-done' : (overdue ? 'chip chip-ov' : 'chip');
+      const style = (a.completed || overdue) ? '' : `background:${a.color}`;
+      // Use data attributes to avoid inline JS with user content
+      return `<div class="${cls}" style="${style}"
+                   data-id="${esc(a.id)}"
+                   title="${esc(a.associate)}: ${esc(a.topic)}">
+                ${esc(a.associate.split(' ')[0])}: ${esc(a.topic)}
+              </div>`;
+    }).join('');
+
+    html += `<div class="cd${isToday ? ' cd-today' : ''}">
+      <div class="cd-num${isToday ? ' cd-num-today' : ''}">${d}</div>
+      ${chips}
+    </div>`;
+  }
+
+  // Trailing blank cells to complete the last row
+  const totalFilled = startDow + last.getDate();
+  const trailing    = totalFilled % 7 === 0 ? 0 : 7 - (totalFilled % 7);
+  for (let i = 0; i < trailing; i++) html += '<div class="cd cd-other"></div>';
+
+  grid.innerHTML = html;
+
+  // Attach chip click handlers (avoids inline JS with data from state)
+  grid.querySelectorAll('.chip').forEach(chip => {
+    chip.addEventListener('click', () => showDetail(chip.dataset.id));
+  });
+}
+
+function renderSchedule() {
+  const el    = document.getElementById('schedule-items');
+  const today = todayStr();
+
+  if (state.assignments.length === 0) {
+    el.innerHTML = `<div class="empty-hint" style="padding:20px">
+      No assignments yet. Use the form on the left to schedule one.
+    </div>`;
+    return;
+  }
+
+  el.innerHTML = state.assignments.map(a => {
+    const overdue = !a.completed && a.date < today;
+    return `<div class="sched-item${a.completed ? ' sched-done' : ''}${overdue ? ' sched-ov' : ''}">
+      <div class="sched-date${overdue ? ' sched-date-ov' : ''}">${formatDateShort(a.date)}</div>
+      <div class="sched-dot" style="background:${a.color}"></div>
+      <div class="sched-name" style="color:${a.color}">${esc(a.associate)}</div>
+      <div class="sched-topic">${esc(a.topic)}</div>
+      <button class="btn-done${a.completed ? ' btn-done-active' : ''}" data-id="${esc(a.id)}">
+        ${a.completed ? '&#10003; Done' : 'Mark Done'}
+      </button>
+      <button class="btn-del" data-id="${esc(a.id)}" title="Delete">&#128465;</button>
+    </div>`;
+  }).join('');
+
+  // Attach event handlers after rendering (avoids inline JS with IDs)
+  el.querySelectorAll('.btn-done').forEach(btn => {
+    btn.addEventListener('click', () => toggleDone(btn.dataset.id));
+  });
+  el.querySelectorAll('.btn-del').forEach(btn => {
+    btn.addEventListener('click', () => deleteAssign(btn.dataset.id));
+  });
+}
+
+function render() {
+  renderAssociates();
+  renderBanner();
+  renderCalendar();
+  renderSchedule();
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Detail modal
+───────────────────────────────────────────────────────────────────────────── */
+
+function showDetail(id) {
+  const a = state.assignments.find(x => x.id === id);
+  if (!a) return;
+  const today   = todayStr();
+  const overdue = !a.completed && a.date < today;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-bg';
+  overlay.innerHTML = `
+    <div class="modal">
+      <div class="modal-topic">${esc(a.topic)}</div>
+      <div class="modal-rows">
+        <div class="modal-row">
+          <span>Assigned to</span>
+          <strong style="color:${a.color}">${esc(a.associate)}</strong>
+        </div>
+        <div class="modal-row">
+          <span>Due date</span>
+          <strong>${formatDate(a.date)}${overdue ? ' <em class="overdue-tag">OVERDUE</em>' : ''}</strong>
+        </div>
+        <div class="modal-row">
+          <span>Status</span>
+          <strong>${a.completed
+            ? '<em style="color:#2e7d5a">&#10003; Completed</em>'
+            : (overdue ? '<em class="overdue-tag">Overdue</em>' : 'Pending')}</strong>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="modal-close">Close</button>
+        <button class="btn-primary"   id="modal-toggle">
+          ${a.completed ? 'Mark Pending' : 'Mark Complete'}
+        </button>
+      </div>
+    </div>`;
+
+  overlay.querySelector('#modal-close').addEventListener('click', () => overlay.remove());
+  overlay.querySelector('#modal-toggle').addEventListener('click', () => {
+    toggleDone(a.id);
+    overlay.remove();
+  });
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  document.body.appendChild(overlay);
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Calendar navigation
+───────────────────────────────────────────────────────────────────────────── */
+
+function prevMonth() {
+  if (--viewMonth < 0) { viewMonth = 11; viewYear--; }
+  renderCalendar();
+}
+
+function nextMonth() {
+  if (++viewMonth > 11) { viewMonth = 0; viewYear++; }
+  renderCalendar();
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Init
+───────────────────────────────────────────────────────────────────────────── */
+
+document.addEventListener('DOMContentLoaded', () => {
+  loadState();
+
+  const now  = new Date();
+  viewYear   = now.getFullYear();
+  viewMonth  = now.getMonth();
+
+  // Default new-assignment date to today
+  document.getElementById('new-date').value = todayStr();
+
+  render();
+
+  // Enter-key shortcuts
+  document.getElementById('new-associate').addEventListener('keydown', e => {
+    if (e.key === 'Enter') addAssociate();
+  });
+  document.getElementById('new-topic').addEventListener('keydown', e => {
+    if (e.key === 'Enter') addAssignment();
+  });
+});
+</script>
+</body>
+</html>
